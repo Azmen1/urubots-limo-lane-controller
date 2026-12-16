@@ -677,8 +677,12 @@ class RightLaneController:
                 self.cone_return_ok_frames = 0
 
         elif self.cone_state == "SHIFT_LEFT":
-            # Transition to PASS_CONE once we are in the left lane OR cone moved safely to our right
-            cone_on_right = passing is not None and passing["cx"] > (cfg.car_x + 18.0)
+            # Transition to PASS_CONE once we are in the left lane OR cone is actually beside us on the right
+            cone_on_right = (
+                passing is not None
+                and passing["base_y"] >= 76
+                and passing["cx"] > (cfg.car_x + 24.0)
+            )
             if in_left_lane or cone_on_right or self.cone_state_frames >= 16:
                 self.cone_state = "PASS_CONE"
                 self.cone_state_frames = 0
@@ -897,7 +901,8 @@ class RightLaneController:
             cone_already_right = (
                 self.cone_state == "PASS_CONE"
                 and passing_now is not None
-                and passing_now["x"] >= cfg.car_x + 16.0
+                and passing_now["base_y"] >= 80
+                and passing_now["x"] >= cfg.car_x + 28.0
             )
             if not (in_left_lane or xl_is_solid or cone_already_right):
                 want_adj_dir = -1

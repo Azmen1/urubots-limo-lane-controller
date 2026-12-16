@@ -60,9 +60,9 @@
   },
   "finish_line": {
     "enabled": true,
-    "h_min": 100,
-    "h_max": 130,
-    "s_min": 135,
+    "h_min": 107,
+    "h_max": 126,
+    "s_min": 165,
     "v_min": 85,
     "roi_y_min": 80,
     "roi_y_max": 118,

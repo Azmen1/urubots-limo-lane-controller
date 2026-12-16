@@ -348,11 +348,16 @@ def detect_finish_line(frame_160x120, finish_cfg):
     s_min = int(finish_cfg.get("s_min", 135))
     v_min = int(finish_cfg.get("v_min", 85))
     blue = (hsv[:, :, 0] >= h_min) & (hsv[:, :, 0] <= h_max) & (hsv[:, :, 1] >= s_min) & (hsv[:, :, 2] >= v_min)
-    col_hits = int(np.sum(np.sum(blue, axis=0) >= 3))
+    col_sums = np.sum(blue, axis=0)
+    hit_cols = col_sums[col_sums >= 3]
+    col_hits = int(hit_cols.size)
     tot_px = int(np.sum(blue))
     min_cols = int(finish_cfg.get("min_cols", 55))
     min_px = int(finish_cfg.get("min_pixels", 400))
-    return (col_hits >= min_cols and tot_px >= min_px), col_hits, tot_px
+    max_med_h = float(finish_cfg.get("max_median_height", 18.0))
+    med_h = float(np.median(hit_cols)) if col_hits > 0 else 999.0
+    is_compact_band = med_h <= max_med_h
+    return (col_hits >= min_cols and tot_px >= min_px and is_compact_band), col_hits, tot_px
 
 
 def run_capture(cfg_data, out_path, avoid_cones_override):
@@ -550,8 +555,12 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
             frame = preprocess_frame(frame, cam_cfg)
             steer, throttle, brake, info = ctrl.step(frame, now=now)
 
-            # Deteccao da faixa azul de chegada no final da pista
-            fin_hit, fin_cols, fin_px = detect_finish_line(info["frame"], finish_cfg)
+            # Deteccao da faixa azul de chegada no final da pista (ignora durante desvio de cone / AWB de cone proximo)
+            close_cone = any(c.get("base_y", 0) >= 55 for c in info.get("all_cones", []))
+            if info.get("cone_state") == "RIGHT" and not close_cone:
+                fin_hit, fin_cols, fin_px = detect_finish_line(info["frame"], finish_cfg)
+            else:
+                fin_hit, fin_cols, fin_px = False, 0, 0
             if fin_hit and elapsed >= fin_min_drive_s:
                 finish_streak += 1
             else:
