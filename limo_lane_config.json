@@ -72,7 +72,7 @@
     "min_pixels": 400,
     "confirm_frames": 2,
     "min_drive_s": 2.0,
-    "post_finish_drive_s": 1.70,
+    "post_finish_drive_s": 2.15,
     "post_finish_speed_mps": 0.22
   }
 }
