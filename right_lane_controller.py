@@ -520,20 +520,39 @@ class RightLaneController:
             xl_sfill, xl_gaps = _span_stats(xl_ys)
             xr_sfill, xr_gaps = _span_stats(xr_ys)
 
-            xl_solid_cont = (len(xl_ys) >= 10 and xl_sfill >= 0.84 and xl_gaps == 0) or (
-                len(xl_ys) >= 16 and xl_sfill >= 0.86 and xl_gaps <= 1
+            xl_span_px = (xl_ys[-1] - xl_ys[0]) if len(xl_ys) >= 2 else 0
+            xr_span_px = (xr_ys[-1] - xr_ys[0]) if len(xr_ys) >= 2 else 0
+
+            xl_solid_cont = (
+                xl_span_px >= 32
+                and (
+                    (len(xl_ys) >= 12 and xl_sfill >= 0.84 and xl_gaps == 0)
+                    or (len(xl_ys) >= 18 and xl_sfill >= 0.86 and xl_gaps <= 1)
+                )
             )
-            xr_solid_cont = (len(xr_ys) >= 10 and xr_sfill >= 0.84 and xr_gaps == 0) or (
-                len(xr_ys) >= 16 and xr_sfill >= 0.86 and xr_gaps <= 1
+            xr_solid_cont = (
+                xr_span_px >= 32
+                and (
+                    (len(xr_ys) >= 12 and xr_sfill >= 0.84 and xr_gaps == 0)
+                    or (len(xr_ys) >= 18 and xr_sfill >= 0.86 and xr_gaps <= 1)
+                )
             )
             xl_dashed = (xl_gaps >= 1 and xl_sfill <= 0.78) or (xl_fill <= 0.52)
             xr_dashed = (xr_gaps >= 1 and xr_sfill <= 0.78) or (xr_fill <= 0.52)
 
-            if (xl_solid_cont and xr_dashed) or (len(detections) >= 8 and xl_fill >= 0.70 and xr_fill <= 0.58):
+            if (xl_solid_cont and xr_dashed) or (
+                not xl_dashed and len(detections) >= 8 and xl_fill >= 0.70 and xr_fill <= 0.58
+            ):
                 wrong_lane = True
-            if (xl_solid_cont and not xr_solid_cont) or (xl_fill >= 0.72 and xl_fill >= xr_fill + 0.12):
+            if (xl_solid_cont and not xr_solid_cont) or (
+                not xl_dashed and xl_span_px >= 30 and xl_fill >= 0.72 and xl_fill >= xr_fill + 0.12
+            ):
                 xl_is_solid = True
-            if (xr_solid_cont and xl_dashed) or (xr_fill >= 0.68 and xr_fill >= xl_fill + 0.08) or (xr_fill >= 0.82 and xl_fill <= 0.85):
+            if (not xr_dashed) and (
+                (xr_solid_cont and xl_dashed)
+                or (xr_solid_cont and len(detections) >= 14 and not xl_solid_cont)
+                or (xr_gaps == 0 and xr_span_px >= 34 and xr_sfill >= 0.82 and xr_fill >= 0.68 and xr_fill >= xl_fill + 0.08)
+            ):
                 xr_is_solid = True
                 right_lane_confirmed = True
 
@@ -960,7 +979,7 @@ class RightLaneController:
         if self.cone_state == "SHIFT_LEFT" and not in_left_lane:
             raw_steer = float(np.clip(raw_steer, -0.58, 0.45))
         elif self.cone_state == "RETURN_RIGHT" and in_left_lane:
-            raw_steer = float(np.clip(raw_steer, -0.45, 0.58))
+            raw_steer = float(np.clip(raw_steer, -0.35, 0.68))
 
         # Virtual guardrail (only against active lane boundaries)
         if abs(e_lat) > cfg.guard_start and self.cone_state == "RIGHT" and not in_left_lane:
