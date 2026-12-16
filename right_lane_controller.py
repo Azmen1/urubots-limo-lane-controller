@@ -979,7 +979,7 @@ class RightLaneController:
         if self.cone_state == "SHIFT_LEFT" and not in_left_lane:
             raw_steer = float(np.clip(raw_steer, -0.58, 0.45))
         elif self.cone_state == "RETURN_RIGHT" and in_left_lane:
-            raw_steer = float(np.clip(raw_steer, -0.35, 0.60))
+            raw_steer = float(np.clip(raw_steer, -0.35, 0.68))
 
         # Virtual guardrail (only against active lane boundaries)
         if abs(e_lat) > cfg.guard_start and self.cone_state == "RIGHT" and not in_left_lane:
