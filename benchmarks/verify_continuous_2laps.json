@@ -1,0 +1,69 @@
+{
+  "scene": "urban_no_conos",
+  "tests_planned": 1,
+  "laps_per_test": 2,
+  "tests": [
+    {
+      "test": 1,
+      "scene": "urban_no_conos",
+      "status": "stuck",
+      "laps_completed": 1,
+      "target_laps": 2,
+      "total_time_s": 153.16,
+      "total_frames": 3054,
+      "lap_times_s": [
+        92.25
+      ],
+      "mean_lap_time_s": 92.25,
+      "std_lap_time_s": 0.0,
+      "mean_speed": 0.401,
+      "max_speed": 1.359,
+      "mean_abs_elat": 0.1352,
+      "median_abs_elat": 0.0494,
+      "p95_abs_elat": 0.5255,
+      "p99_abs_elat": 1.0379,
+      "max_abs_elat": 1.4792,
+      "pct_centered_035": 87.88,
+      "pct_inside_070": 96.37,
+      "pct_over_right_edge": 2.82,
+      "pct_over_left_centerline": 0.82,
+      "right_line_crossings": 117,
+      "left_line_crossings": 2,
+      "wrong_lane_frames": 1,
+      "hits_count": 2,
+      "hits": [
+        {
+          "frame": 2904,
+          "lap": 2,
+          "node": 48,
+          "hit": "Cylinder",
+          "cte": 1.175
+        },
+        {
+          "frame": 2922,
+          "lap": 2,
+          "node": 48,
+          "hit": "Cylinder",
+          "cte": 1.179
+        }
+      ],
+      "per_lap": [
+        {
+          "lap": 1,
+          "time_s": 92.25,
+          "frames": 1846,
+          "mean_abs_elat": 0.0996,
+          "p95_abs_elat": 0.3598,
+          "max_abs_elat": 1.0316,
+          "pct_centered_035": 93.93,
+          "pct_inside_070": 98.37,
+          "mean_speed": 0.431,
+          "right_line_crossings": 42,
+          "left_line_crossings": 2,
+          "wrong_lane_frames": 0,
+          "hits": 0
+        }
+      ]
+    }
+  ]
+}

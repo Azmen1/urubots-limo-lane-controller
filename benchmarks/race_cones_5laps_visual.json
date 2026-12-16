@@ -1,0 +1,89 @@
+{
+  "scene": "race",
+  "laps_completed": 5,
+  "total_time_s": 360.1,
+  "total_distance_m": 133.82,
+  "total_frames": 7195,
+  "overtakes_initiated": 20,
+  "state_counts": {
+    "RIGHT": 5161,
+    "SHIFT_LEFT": 168,
+    "PASS_CONE": 1158,
+    "RETURN_RIGHT": 708
+  },
+  "right_lane_mean_abs_elat": 0.1012,
+  "right_lane_pct_centered": 96.27,
+  "right_lane_pct_inside": 99.46,
+  "right_border_crossings": 6,
+  "left_outer_crossings": 0,
+  "mean_speed": 0.373,
+  "hits_count": 0,
+  "hits": [],
+  "per_lap": [
+    {
+      "lap": 1,
+      "time_s": 69.55,
+      "distance_m": 26.04,
+      "overtakes": 4,
+      "right_lane_mean_abs_elat": 0.0967,
+      "right_lane_pct_centered": 97.76,
+      "right_lane_pct_inside": 99.59,
+      "mean_speed": 0.377,
+      "right_border_crossings": 2,
+      "left_outer_crossings": 0,
+      "hits": 0
+    },
+    {
+      "lap": 2,
+      "time_s": 72.49,
+      "distance_m": 26.96,
+      "overtakes": 4,
+      "right_lane_mean_abs_elat": 0.1017,
+      "right_lane_pct_centered": 96.63,
+      "right_lane_pct_inside": 99.52,
+      "mean_speed": 0.372,
+      "right_border_crossings": 0,
+      "left_outer_crossings": 0,
+      "hits": 0
+    },
+    {
+      "lap": 3,
+      "time_s": 72.26,
+      "distance_m": 26.92,
+      "overtakes": 4,
+      "right_lane_mean_abs_elat": 0.0994,
+      "right_lane_pct_centered": 96.43,
+      "right_lane_pct_inside": 99.52,
+      "mean_speed": 0.373,
+      "right_border_crossings": 2,
+      "left_outer_crossings": 0,
+      "hits": 0
+    },
+    {
+      "lap": 4,
+      "time_s": 72.76,
+      "distance_m": 26.96,
+      "overtakes": 4,
+      "right_lane_mean_abs_elat": 0.1075,
+      "right_lane_pct_centered": 95.02,
+      "right_lane_pct_inside": 99.23,
+      "mean_speed": 0.371,
+      "right_border_crossings": 2,
+      "left_outer_crossings": 0,
+      "hits": 0
+    },
+    {
+      "lap": 5,
+      "time_s": 72.64,
+      "distance_m": 26.95,
+      "overtakes": 4,
+      "right_lane_mean_abs_elat": 0.1006,
+      "right_lane_pct_centered": 95.62,
+      "right_lane_pct_inside": 99.43,
+      "mean_speed": 0.371,
+      "right_border_crossings": 0,
+      "left_outer_crossings": 0,
+      "hits": 0
+    }
+  ]
+}

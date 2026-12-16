@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv*/
+*.log
+debug_*/
+limo_run*/
+limo_calib/
+.DS_Store
