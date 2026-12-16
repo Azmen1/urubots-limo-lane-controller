@@ -64,6 +64,8 @@ class RightLaneConfig:
     cone_min_area: float = 45.0
     cone_pass_clear_frames: int = 10
     cone_throttle: float = 0.15
+    cone_shift_left_mult: float = 1.55
+    cone_return_right_mult: float = 1.48
     # Tunable HSV thresholds (defaults calibrated for DonkeySim; overridable for real cameras)
     white_v_min: int = 158
     white_s_max: int = 68
@@ -490,20 +492,48 @@ class RightLaneController:
             if 0.85 <= med_ratio <= 1.18:
                 self.width_scale = 0.94 * self.width_scale + 0.06 * med_ratio
 
-        # Lane polarity: in RIGHT lane, xr is SOLID and xl is DASHED.
-        # In LEFT lane, xl is SOLID (>= 0.72) and xr is DASHED/absent (<= 0.55).
+        # Lane polarity using BOTH fill ratio and span continuity (solid vs dashed!):
+        # A SOLID line has high fill within its visible y-span and 0 internal gaps
+        # (even when curving out the side of the frame!).
+        # A DASHED line has internal black gaps (>= 6 px) or low span fill.
         wrong_lane = False
         right_lane_confirmed = False
         xr_is_solid = False
+        xl_is_solid = False
         xl_fill = 0.0
         xr_fill = 0.0
         if len(detections) >= 6 and len(raw_zebra) == 0:
             n_tot = len(detections)
-            xl_fill = sum(1 for d in detections if d.has_raw_xl) / n_tot
-            xr_fill = sum(1 for d in detections if d.has_raw_xr) / n_tot
-            if len(detections) >= 10 and xl_fill >= 0.72 and xr_fill <= 0.55:
+            xl_ys = sorted(d.y for d in detections if d.has_raw_xl)
+            xr_ys = sorted(d.y for d in detections if d.has_raw_xr)
+            xl_fill = len(xl_ys) / n_tot
+            xr_fill = len(xr_ys) / n_tot
+
+            def _span_stats(ys: List[int]) -> Tuple[float, int]:
+                if len(ys) < 4:
+                    return 0.0, 0
+                exp_n = max(1, (ys[-1] - ys[0]) // 2 + 1)
+                sfill = len(ys) / exp_n
+                gaps = sum(1 for a, b in zip(ys, ys[1:]) if (b - a) >= 6)
+                return sfill, gaps
+
+            xl_sfill, xl_gaps = _span_stats(xl_ys)
+            xr_sfill, xr_gaps = _span_stats(xr_ys)
+
+            xl_solid_cont = (len(xl_ys) >= 10 and xl_sfill >= 0.84 and xl_gaps == 0) or (
+                len(xl_ys) >= 16 and xl_sfill >= 0.86 and xl_gaps <= 1
+            )
+            xr_solid_cont = (len(xr_ys) >= 10 and xr_sfill >= 0.84 and xr_gaps == 0) or (
+                len(xr_ys) >= 16 and xr_sfill >= 0.86 and xr_gaps <= 1
+            )
+            xl_dashed = (xl_gaps >= 1 and xl_sfill <= 0.78) or (xl_fill <= 0.52)
+            xr_dashed = (xr_gaps >= 1 and xr_sfill <= 0.78) or (xr_fill <= 0.52)
+
+            if (xl_solid_cont and xr_dashed) or (len(detections) >= 8 and xl_fill >= 0.70 and xr_fill <= 0.58):
                 wrong_lane = True
-            if (xr_fill >= 0.68 and xr_fill >= xl_fill + 0.08) or (xr_fill >= 0.82 and xl_fill <= 0.85):
+            if (xl_solid_cont and not xr_solid_cont) or (xl_fill >= 0.72 and xl_fill >= xr_fill + 0.12):
+                xl_is_solid = True
+            if (xr_solid_cont and xl_dashed) or (xr_fill >= 0.68 and xr_fill >= xl_fill + 0.08) or (xr_fill >= 0.82 and xl_fill <= 0.85):
                 xr_is_solid = True
                 right_lane_confirmed = True
 
@@ -514,12 +544,14 @@ class RightLaneController:
             "white_mask": white,
             "cone_mask": cone_mask,
             "detections": detections,
+            "row_runs": row_runs,
             "zebra_count": len(raw_zebra),
             "curve_wall_y": curve_wall_y,
             "curve_wall_dir": curve_wall_dir,
             "wrong_lane": wrong_lane,
             "right_lane_confirmed": right_lane_confirmed,
             "xr_is_solid": xr_is_solid,
+            "xl_is_solid": xl_is_solid,
             "xl_fill": xl_fill,
             "xr_fill": xr_fill,
             "blocking_cone": cone_info["blocking_cone"],
@@ -527,6 +559,103 @@ class RightLaneController:
             "left_lane_cone": cone_info["left_lane_cone"],
             "all_cones": cone_info["all_cones"],
         }
+
+    def _build_adjacent_lane(
+        self,
+        dets: List[RowDetection],
+        row_runs: Dict[int, List[Tuple[float, int, int, int]]],
+        direction: int,
+    ) -> List[RowDetection]:
+        """Project the real adjacent lane centerline (direction=-1: LEFT lane, +1: RIGHT lane).
+
+        Uses the actual far-left / far-right solid outer white border from row_runs whenever
+        visible in the camera frame, falling back to exact lane-width mirroring across the
+        dashed center divider where the outer line exits the frame edge.
+        """
+        adj_dets: List[RowDetection] = []
+        for d in dets:
+            w_exp = max(10.0, d.width)
+            max_seg_w = max(10, int(round(0.36 * w_exp)))
+            runs = row_runs.get(d.y, ())
+            if direction < 0:
+                # Target = LEFT lane; its right boundary is the dashed center divider
+                adj_xr = d.xl if d.xl is not None else (d.cx - 0.5 * w_exp)
+                cands = [
+                    cx_r
+                    for cx_r, w_r, _, _ in runs
+                    if 1 <= w_r <= max_seg_w and (adj_xr - 1.38 * w_exp) <= cx_r <= (adj_xr - 0.62 * w_exp)
+                ]
+                if cands:
+                    fl = min(cands, key=lambda sx: abs((adj_xr - sx) - w_exp))
+                    adj_w = adj_xr - fl
+                    adj_cx = 0.5 * (fl + adj_xr)
+                    adj_dets.append(
+                        RowDetection(
+                            y=d.y,
+                            xl=fl,
+                            xr=adj_xr,
+                            cx=adj_cx,
+                            width=adj_w,
+                            kind="adj_left",
+                            weight=1.0,
+                            has_raw_xl=True,
+                            has_raw_xr=d.has_raw_xl,
+                        )
+                    )
+                else:
+                    adj_dets.append(
+                        RowDetection(
+                            y=d.y,
+                            xl=None,
+                            xr=adj_xr,
+                            cx=adj_xr - 0.5 * w_exp,
+                            width=w_exp,
+                            kind="adj_left_est",
+                            weight=0.80,
+                            has_raw_xl=False,
+                            has_raw_xr=d.has_raw_xl,
+                        )
+                    )
+            else:
+                # Target = RIGHT lane; its left boundary is the dashed center divider
+                adj_xl = d.xr if d.xr is not None else (d.cx + 0.5 * w_exp)
+                cands = [
+                    cx_r
+                    for cx_r, w_r, _, _ in runs
+                    if 1 <= w_r <= max_seg_w and (adj_xl + 0.62 * w_exp) <= cx_r <= (adj_xl + 1.38 * w_exp)
+                ]
+                if cands:
+                    fr = min(cands, key=lambda sx: abs((sx - adj_xl) - w_exp))
+                    adj_w = fr - adj_xl
+                    adj_cx = 0.5 * (adj_xl + fr)
+                    adj_dets.append(
+                        RowDetection(
+                            y=d.y,
+                            xl=adj_xl,
+                            xr=fr,
+                            cx=adj_cx,
+                            width=adj_w,
+                            kind="adj_right",
+                            weight=1.0,
+                            has_raw_xl=d.has_raw_xr,
+                            has_raw_xr=True,
+                        )
+                    )
+                else:
+                    adj_dets.append(
+                        RowDetection(
+                            y=d.y,
+                            xl=adj_xl,
+                            xr=None,
+                            cx=adj_xl + 0.5 * w_exp,
+                            width=w_exp,
+                            kind="adj_right_est",
+                            weight=0.80,
+                            has_raw_xl=d.has_raw_xr,
+                            has_raw_xr=False,
+                        )
+                    )
+        return adj_dets
 
     def _update_cone_state(self, det_res: Dict, in_left_lane: bool):
         """Update 4-state overtaking machine: RIGHT -> SHIFT_LEFT -> PASS_CONE -> RETURN_RIGHT."""
@@ -601,13 +730,15 @@ class RightLaneController:
         n_both = sum(1 for d in dets if d.kind in ("both", "right_farleft"))
 
         xr_is_solid: bool = bool(det_res.get("xr_is_solid", False))
+        xl_is_solid: bool = bool(det_res.get("xl_is_solid", False))
         xl_fill: float = float(det_res.get("xl_fill", 0.0))
         xr_fill: float = float(det_res.get("xr_fill", 0.0))
 
-        if wrong_lane:
+        overtaking_left = self.cone_state in ("SHIFT_LEFT", "PASS_CONE")
+        if wrong_lane or (overtaking_left and xl_is_solid):
             self.wrong_lane_streak += 1
             self.right_lane_confirm_streak = 0
-            if self.wrong_lane_streak >= 2:
+            if self.wrong_lane_streak >= (1 if overtaking_left else 2):
                 self.in_left_lane_latched = True
         else:
             self.wrong_lane_streak = 0
@@ -674,7 +805,12 @@ class RightLaneController:
 
         # Hard proximity emergency check on right solid border (only when NOT crossing right from left lane)
         near_xr_emerg = [((d.xr - cfg.car_x) / max(10.0, d.width)) for d in dets if d.y >= 88 and d.has_raw_xr and d.xr is not None]
-        if not crossing_right_allowed and near_xr_emerg and float(np.median(near_xr_emerg)) < cfg.near_r_emerg:
+        if (
+            not crossing_right_allowed
+            and not (self.cone_state == "RETURN_RIGHT" and in_left_lane)
+            and near_xr_emerg
+            and float(np.median(near_xr_emerg)) < cfg.near_r_emerg
+        ):
             steer = -1.0
             self.prev_steer = steer
             throttle = cfg.throttle_sharp
@@ -749,35 +885,56 @@ class RightLaneController:
         half_near = max(10.0, 0.5 * w_near)
         half_far = max(7.0, 0.5 * w_far)
 
-        # Compute lane target shift based on overtake state machine & lane polarity
-        lane_shift_near = 0.0
-        lane_shift_far = 0.0
-
+        # Select active target lane:
+        #   - Normal RIGHT driving: align directly to current RIGHT lane (dets).
+        #   - SHIFT_LEFT / PASS_CONE (while still in RIGHT lane): target & align directly to
+        #     the real LEFT lane (far-left solid border + dashed center)!
+        #   - SHIFT_LEFT / PASS_CONE (once inside LEFT lane): align directly to current LEFT lane (dets).
+        #   - RETURN_RIGHT (while still in LEFT lane): target & align directly to the real RIGHT lane
+        #     (dashed center + far-right solid border)!
+        want_adj_dir = 0
         if self.cone_state in ("SHIFT_LEFT", "PASS_CONE"):
-            if in_left_lane:
-                # Already cleanly inside the LEFT lane (solid far-left border on xl, dashed center on xr):
-                # stay centered inside the left lane!
-                lane_shift_near = 0.0
-                lane_shift_far = 0.0
-            else:
-                # Still in RIGHT lane (or straddling dashed center line): shift -1 lane LEFT cleanly
-                lane_shift_near = -half_near * 1.55
-                lane_shift_far = -half_far * 1.55
-                self.prev_bottom_cx = float(np.clip(self.prev_bottom_cx - 4.0, cfg.car_x - 28.0, cfg.car_x + 28.0))
+            cone_already_right = (
+                self.cone_state == "PASS_CONE"
+                and passing_now is not None
+                and passing_now["x"] >= cfg.car_x + 16.0
+            )
+            if not (in_left_lane or xl_is_solid or cone_already_right):
+                want_adj_dir = -1
         elif self.cone_state == "RETURN_RIGHT" or in_left_lane:
             if in_left_lane and not xr_is_solid:
-                # In LEFT lane -> steer cleanly +1 lane RIGHT back into center of RIGHT lane!
-                lane_shift_near = half_near * 1.48
-                lane_shift_far = half_far * 1.48
-                self.prev_bottom_cx = float(np.clip(self.prev_bottom_cx + 4.0, cfg.car_x - 28.0, cfg.car_x + 28.0))
-            else:
-                # Already crossed back into RIGHT lane (or solid right border detected) -> center immediately!
-                lane_shift_near = 0.0
-                lane_shift_far = 0.0
+                want_adj_dir = 1
 
-        e_lat = (cx_near + lane_shift_near - cfg.car_x) / half_near
-        e_far = (cx_far + lane_shift_far - cfg.car_x) / half_far
-        heading_err = (cx_far - cx_near) / half_near
+        target_dets: List[RowDetection] = []
+        if want_adj_dir != 0:
+            target_dets = self._build_adjacent_lane(dets, det_res.get("row_runs", {}), want_adj_dir)
+            t_near = [d for d in target_dets if d.y >= 86]
+            t_mid = [d for d in target_dets if mid_y_min <= d.y < 86]
+            t_far = [d for d in target_dets if d.y < mid_y_min]
+            if t_near:
+                tw_s = sum(d.weight for d in t_near)
+                t_cx_near = sum(d.cx * d.weight for d in t_near) / tw_s
+                t_w_near = sum(d.width * d.weight for d in t_near) / tw_s
+            else:
+                t_cx_near, t_w_near = target_dets[0].cx, target_dets[0].width
+            t_look = t_mid if t_mid else (t_far if t_far else (t_near if t_near else target_dets))
+            tw_f = sum(d.weight for d in t_look)
+            t_cx_far = sum(d.cx * d.weight for d in t_look) / tw_f
+            t_w_far = sum(d.width * d.weight for d in t_look) / tw_f
+
+            half_near = max(10.0, 0.5 * t_w_near)
+            half_far = max(7.0, 0.5 * t_w_far)
+            e_lat = (t_cx_near - cfg.car_x) / half_near
+            e_far = (t_cx_far - cfg.car_x) / half_far
+            heading_err = (t_cx_far - t_cx_near) / half_near
+            # Smoothly guide lane-tracker anchor toward the adjacent lane as we cross the dashed line
+            nudge = float(np.clip(t_cx_near - self.prev_bottom_cx, -4.0, 4.0))
+            self.prev_bottom_cx = float(np.clip(self.prev_bottom_cx + nudge, cfg.car_x - 28.0, cfg.car_x + 28.0))
+        else:
+            e_lat = (cx_near - cfg.car_x) / half_near
+            e_far = (cx_far - cfg.car_x) / half_far
+            heading_err = (cx_far - cx_near) / half_near
+        det_res["target_dets"] = target_dets
 
         if now is not None and self.prev_time is not None and (now - self.prev_time) > 1e-3:
             dt = min(0.2, now - self.prev_time)
@@ -794,6 +951,12 @@ class RightLaneController:
             + cfg.kd_lat * (de_lat * 0.05)
         )
 
+        # Smooth lane-change cap: prevent violent differential spin-outs when dodging/returning!
+        if self.cone_state == "SHIFT_LEFT" and not in_left_lane:
+            raw_steer = float(np.clip(raw_steer, -0.58, 0.45))
+        elif self.cone_state == "RETURN_RIGHT" and in_left_lane:
+            raw_steer = float(np.clip(raw_steer, -0.45, 0.58))
+
         # Virtual guardrail (only against active lane boundaries)
         if abs(e_lat) > cfg.guard_start and self.cone_state == "RIGHT" and not in_left_lane:
             excess = abs(e_lat) - cfg.guard_start
@@ -808,6 +971,32 @@ class RightLaneController:
         near_xr = [((d.xr - cfg.car_x) / max(10.0, d.width)) for d in near_dets if d.has_raw_xr and d.xr is not None]
         near_xl = [((cfg.car_x - d.xl) / max(10.0, d.width)) for d in near_dets if d.has_raw_xl and d.xl is not None]
 
+        # When targeting the adjacent lane, ALSO protect its real outer solid border immediately!
+        if want_adj_dir < 0 and target_dets:
+            adj_far_xl = [
+                ((cfg.car_x - d.xl) / max(10.0, d.width))
+                for d in target_dets
+                if d.y >= 80 and d.has_raw_xl and d.xl is not None
+            ]
+            if adj_far_xl:
+                min_adj_l = float(np.median(adj_far_xl))
+                if min_adj_l < cfg.near_l_hard_left:
+                    raw_steer = max(raw_steer, 0.90)
+                elif min_adj_l < cfg.near_l_soft_left:
+                    raw_steer = max(raw_steer, 0.65)
+        elif want_adj_dir > 0 and target_dets:
+            adj_far_xr = [
+                ((d.xr - cfg.car_x) / max(10.0, d.width))
+                for d in target_dets
+                if d.y >= 80 and d.has_raw_xr and d.xr is not None
+            ]
+            if adj_far_xr:
+                min_adj_r = float(np.median(adj_far_xr))
+                if min_adj_r < cfg.near_r_hard:
+                    raw_steer = min(raw_steer, -0.90)
+                elif min_adj_r < cfg.near_r_soft:
+                    raw_steer = min(raw_steer, -0.65)
+
         if near_xr and not crossing_right_allowed:
             min_r_margin = float(np.median(near_xr))
             if min_r_margin < cfg.near_r_hard:
@@ -815,12 +1004,13 @@ class RightLaneController:
             elif min_r_margin < cfg.near_r_soft:
                 raw_steer = min(raw_steer, -0.78)
 
-        # Protect xl whenever it's a SOLID far-left border (in_left_lane) OR normal RIGHT_LANE driving
-        protect_left = in_left_lane or (not crossing_left_allowed)
+        # Protect xl whenever it's a SOLID far-left border (in_left_lane or xl_is_solid) OR normal RIGHT_LANE driving
+        left_border_solid = in_left_lane or xl_is_solid
+        protect_left = left_border_solid or (not crossing_left_allowed)
         if near_xl and protect_left:
             min_l_margin = float(np.median(near_xl))
-            hard_l = cfg.near_l_hard_left if in_left_lane else cfg.near_l_hard
-            soft_l = cfg.near_l_soft_left if in_left_lane else cfg.near_l_soft
+            hard_l = cfg.near_l_hard_left if left_border_solid else cfg.near_l_hard
+            soft_l = cfg.near_l_soft_left if left_border_solid else cfg.near_l_soft
             if min_l_margin < hard_l:
                 raw_steer = max(raw_steer, 1.0)
             elif min_l_margin < soft_l:
@@ -832,14 +1022,14 @@ class RightLaneController:
         repel_y = cfg.cone_trigger_base_y + 10
         if cfg.avoid_cones and blocking is not None:
             cone_left_edge = blocking["x"]
-            pinned_left = in_left_lane and bool(near_xl) and float(np.median(near_xl)) < 0.30
-            if not in_left_lane and blocking["base_y"] >= repel_y and cone_left_edge < cfg.car_x + 24.0:
-                raw_steer = min(raw_steer, -0.85)
-            elif in_left_lane and blocking["base_y"] >= (repel_y + 8) and cone_left_edge < cfg.car_x + 12.0 and not pinned_left:
-                raw_steer = min(raw_steer, -0.75)
+            pinned_left = left_border_solid and bool(near_xl) and float(np.median(near_xl)) < 0.34
+            if not left_border_solid and blocking["base_y"] >= repel_y and cone_left_edge < cfg.car_x + 20.0:
+                raw_steer = min(raw_steer, -0.62)
+            elif left_border_solid and blocking["base_y"] >= (repel_y + 10) and cone_left_edge < cfg.car_x + 10.0 and not pinned_left:
+                raw_steer = min(raw_steer, -0.55)
         if cfg.avoid_cones and in_left_lane and left_cone is not None and self.cone_state in ("RETURN_RIGHT", "RIGHT"):
             if left_cone["base_y"] >= repel_y and (left_cone["x"] + left_cone["w"]) > cfg.car_x - 20.0:
-                raw_steer = max(raw_steer, 0.85)
+                raw_steer = max(raw_steer, 0.65)
 
         raw_steer = float(np.clip(raw_steer, -cfg.max_steer, cfg.max_steer))
         steer = cfg.steer_alpha * raw_steer + (1.0 - cfg.steer_alpha) * self.prev_steer
@@ -891,6 +1081,13 @@ class RightLaneController:
             is_lft = left_cone is not None and c["x"] == left_cone["x"] and c["y"] == left_cone["y"]
             color = (0, 128, 255) if is_blk else ((255, 0, 255) if is_lft else (0, 220, 255))
             cv2.rectangle(vis, (c["x"], c["y"]), (c["x"] + c["w"], c["y"] + c["h"]), color, 1)
+
+        for d in debug_info.get("target_dets", []):
+            if d.xl is not None and d.has_raw_xl:
+                cv2.circle(vis, (int(round(d.xl)), d.y), 1, (255, 0, 255), -1)
+            if d.xr is not None and d.has_raw_xr:
+                cv2.circle(vis, (int(round(d.xr)), d.y), 1, (255, 0, 255), -1)
+            cv2.circle(vis, (int(round(d.cx)), d.y), 1, (255, 80, 255), -1)
 
         for d in debug_info.get("detections", []):
             if d.xl is not None:

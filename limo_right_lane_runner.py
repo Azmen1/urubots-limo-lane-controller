@@ -135,7 +135,8 @@ class LimoChassisSession:
         self.max_speed_mps = float(limo_cfg.get("max_speed_mps", 0.30))
         self.min_speed_mps = float(limo_cfg.get("min_speed_mps", 0.16))
         self.max_steering_rad = min(float(limo_cfg.get("max_steering_rad", ACKERMANN_MAX_UART_RAD)), ACKERMANN_MAX_UART_RAD)
-        self.max_angular_rps = float(limo_cfg.get("max_angular_rps", 1.20))
+        self.max_angular_rps = float(limo_cfg.get("max_angular_rps", 0.78))
+        self.max_angular_slew = float(limo_cfg.get("max_angular_slew_rps", 0.14))
         self.timeout_s = float(limo_cfg.get("command_timeout_s", 0.5))
         self.invert_steering = bool(limo_cfg.get("invert_steering", True))
 
@@ -145,6 +146,7 @@ class LimoChassisSession:
         self._cmd_lin = 0.0
         self._cmd_ang = 0.0
         self._cmd_st = 0.0
+        self._out_ang = 0.0
         self._cmd_at = 0.0
         self._status = {}
         self._status_at = None
@@ -206,8 +208,22 @@ class LimoChassisSession:
 
                     if not self._healthy_locked(now) or (now - self._cmd_at) > self.timeout_s:
                         lin, ang, st = 0.0, 0.0, 0.0
+                        self._out_ang = 0.0
                     else:
-                        lin, ang, st = self._cmd_lin, self._cmd_ang, self._cmd_st
+                        lin, st = self._cmd_lin, self._cmd_st
+                        # Rampa suave (slew-rate) na velocidade angular para eliminar trancos no 4WD
+                        if self.max_angular_slew > 0.0:
+                            diff = self._cmd_ang - self._out_ang
+                            if diff > self.max_angular_slew:
+                                self._out_ang += self.max_angular_slew
+                            elif diff < -self.max_angular_slew:
+                                self._out_ang -= self.max_angular_slew
+                            else:
+                                self._out_ang = self._cmd_ang
+                            ang = self._out_ang
+                        else:
+                            ang = self._cmd_ang
+                            self._out_ang = ang
                 self._serial.write(self._pack_motion(lin, ang, st))
                 self._stop.wait(0.05)
         except Exception as exc:
@@ -315,8 +331,33 @@ def map_throttle_to_speed(throttle, brake, limo_cfg):
     return max(0.0, min(max_speed, min_speed + ratio * (max_speed - min_speed)))
 
 
+def detect_finish_line(frame_160x120, finish_cfg):
+    """Detecta a faixa azul transversal de chegada na parte inferior da camera (160x120)."""
+    if not finish_cfg or not finish_cfg.get("enabled", True):
+        return False, 0, 0
+    y0 = int(finish_cfg.get("roi_y_min", 80))
+    y1 = int(finish_cfg.get("roi_y_max", 118))
+    x0 = int(finish_cfg.get("roi_x_min", 15))
+    x1 = int(finish_cfg.get("roi_x_max", 145))
+    band_bgr = frame_160x120[y0:y1, x0:x1]
+    if band_bgr.size == 0:
+        return False, 0, 0
+    hsv = cv2.cvtColor(band_bgr, cv2.COLOR_BGR2HSV)
+    h_min = int(finish_cfg.get("h_min", 100))
+    h_max = int(finish_cfg.get("h_max", 130))
+    s_min = int(finish_cfg.get("s_min", 135))
+    v_min = int(finish_cfg.get("v_min", 85))
+    blue = (hsv[:, :, 0] >= h_min) & (hsv[:, :, 0] <= h_max) & (hsv[:, :, 1] >= s_min) & (hsv[:, :, 2] >= v_min)
+    col_hits = int(np.sum(np.sum(blue, axis=0) >= 3))
+    tot_px = int(np.sum(blue))
+    min_cols = int(finish_cfg.get("min_cols", 55))
+    min_px = int(finish_cfg.get("min_pixels", 400))
+    return (col_hits >= min_cols and tot_px >= min_px), col_hits, tot_px
+
+
 def run_capture(cfg_data, out_path, avoid_cones_override):
     cam_cfg = cfg_data["camera"]
+    finish_cfg = cfg_data.get("finish_line", {})
     ctrl_cfg = build_controller_config(cfg_data["controller"], avoid_cones_override)
     ctrl = RightLaneController(ctrl_cfg)
 
@@ -327,6 +368,7 @@ def run_capture(cfg_data, out_path, avoid_cones_override):
             raise RuntimeError("Falha ao ler frame da camera.")
         frame = preprocess_frame(frame, cam_cfg)
         steer, throttle, brake, info = ctrl.step(frame, now=time.monotonic())
+        fin_hit, fin_cols, fin_px = detect_finish_line(info["frame"], finish_cfg)
 
         base, ext = os.path.splitext(out_path)
         if not ext:
@@ -337,14 +379,17 @@ def run_capture(cfg_data, out_path, avoid_cones_override):
 
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         cv2.imwrite(out_path, frame)
-        cv2.imwrite(debug_path, ctrl.render_debug(info))
+        vis = ctrl.render_debug(info)
+        if fin_hit:
+            cv2.putText(vis, "FINISH BLUE (%dc/%dpx)" % (fin_cols, fin_px), (6, 232), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 0), 1)
+        cv2.imwrite(debug_path, vis)
         cv2.imwrite(masks_path, render_masks_panel(info))
 
         print("[capture] Frame original :", out_path, frame.shape)
         print("[capture] Debug overlay  :", debug_path)
         print("[capture] Mascaras HSV   :", masks_path)
         print(
-            "[capture] Controller -> state=%s valid=%s steer=%+.2f throttle=%.2f e_lat=%+.2f n_dets=%d cones=%d"
+            "[capture] Controller -> state=%s valid=%s steer=%+.2f throttle=%.2f e_lat=%+.2f n_dets=%d cones=%d finish=%s(%dc/%dpx)"
             % (
                 info.get("cone_state"),
                 info.get("valid"),
@@ -353,6 +398,9 @@ def run_capture(cfg_data, out_path, avoid_cones_override):
                 info.get("e_lat", 0.0),
                 info.get("n_dets", 0),
                 len(info.get("all_cones", [])),
+                fin_hit,
+                fin_cols,
+                fin_px,
             )
         )
     finally:
@@ -415,9 +463,12 @@ def run_test_actuators(cfg_data, speed_override):
         print("[test-actuators] Finalizado e motores em neutro (0, 0).", flush=True)
 
 
-def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cones_override, debug_dir, save_every):
+def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cones_override, debug_dir, save_every, no_finish_stop=False):
     cam_cfg = cfg_data["camera"]
     limo_cfg = dict(cfg_data["limo"])
+    finish_cfg = dict(cfg_data.get("finish_line", {}))
+    if no_finish_stop:
+        finish_cfg["enabled"] = False
     if max_speed_override is not None:
         limo_cfg["max_speed_mps"] = float(max_speed_override)
 
@@ -439,6 +490,8 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
     cam = LatestFrameCamera(cam_cfg)
     chassis = None
     max_lost = int(limo_cfg.get("max_lost_frames", 12))
+    fin_confirm_req = int(finish_cfg.get("confirm_frames", 2))
+    fin_min_drive_s = float(finish_cfg.get("min_drive_s", 2.0))
 
     try:
         if drive_enabled:
@@ -447,7 +500,7 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
             if not status.get("ready"):
                 raise RuntimeError("LIMO nao pronto (ready=False): %s" % (status,))
             print(
-                "[runner] MODO DRIVE ATIVO | modo=%s(%s) porta=%s max_v=%.2f m/s invert_steer=%s cones=%s bat=%.1fV"
+                "[runner] MODO DRIVE ATIVO | modo=%s(%s) porta=%s max_v=%.2f m/s invert_steer=%s cones=%s finish_stop=%s bat=%.1fV"
                 % (
                     status.get("mode_name"),
                     status.get("motion_mode"),
@@ -455,14 +508,15 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
                     chassis.max_speed_mps,
                     chassis.invert_steering,
                     ctrl_cfg.avoid_cones,
+                    bool(finish_cfg.get("enabled", False)),
                     float(status.get("battery_voltage", 0.0)),
                 ),
                 flush=True,
             )
         else:
             print(
-                "[runner] MODO DRY-RUN (motores DESLIGADOS) | camera=%s cones=%s"
-                % (cam_cfg.get("device"), ctrl_cfg.avoid_cones),
+                "[runner] MODO DRY-RUN (motores DESLIGADOS) | camera=%s cones=%s finish_stop=%s"
+                % (cam_cfg.get("device"), ctrl_cfg.avoid_cones, bool(finish_cfg.get("enabled", False))),
                 flush=True,
             )
 
@@ -472,10 +526,12 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
         last_seq = 0
         cam_fail = 0
         lost_lane = 0
+        finish_streak = 0
 
         while not stop_flag["stop"]:
             now = time.monotonic()
-            if duration_s > 0 and (now - t_start) >= duration_s:
+            elapsed = now - t_start
+            if duration_s > 0 and elapsed >= duration_s:
                 print("[runner] Duracao alvo (%.1fs) atingida." % duration_s, flush=True)
                 break
 
@@ -494,6 +550,35 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
             frame = preprocess_frame(frame, cam_cfg)
             steer, throttle, brake, info = ctrl.step(frame, now=now)
 
+            # Deteccao da faixa azul de chegada no final da pista
+            fin_hit, fin_cols, fin_px = detect_finish_line(info["frame"], finish_cfg)
+            if fin_hit and elapsed >= fin_min_drive_s:
+                finish_streak += 1
+            else:
+                finish_streak = 0
+
+            if finish_streak >= fin_confirm_req:
+                post_s = float(finish_cfg.get("post_finish_drive_s", 1.4))
+                post_v = float(finish_cfg.get("post_finish_speed_mps", 0.22))
+                if debug_dir:
+                    vis = ctrl.render_debug(info)
+                    cv2.putText(vis, "CHEGADA AZUL! CRUZANDO %.1fs" % post_s, (6, 232), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (255, 255, 0), 1)
+                    cv2.imwrite(os.path.join(debug_dir, "finish_f%05d.jpg" % frames), vis)
+                print(
+                    "[runner] >>> FAIXA AZUL DETECTADA em t=%.2fs (cols=%d, px=%d) -> cruzando por %.2fs a %.2fm/s e parando!"
+                    % (elapsed, fin_cols, fin_px, post_s, post_v),
+                    flush=True,
+                )
+                if chassis is not None and post_s > 0.0:
+                    t_fin = time.monotonic()
+                    while not stop_flag["stop"] and (time.monotonic() - t_fin) < post_s:
+                        chassis.command_control(post_v, 0.0)
+                        time.sleep(0.05)
+                if chassis is not None:
+                    chassis.halt()
+                print("[runner] >>> FAIXA AZUL CRUZADA -> PARADA FINAL!", flush=True)
+                break
+
             if info.get("valid"):
                 lost_lane = 0
             else:
@@ -502,6 +587,11 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
             if lost_lane >= max_lost:
                 speed_mps = 0.0
                 steer_cmd = 0.0
+                if elapsed >= 5.0 and lost_lane >= max_lost + 12:
+                    if chassis is not None:
+                        chassis.halt()
+                    print("[runner] >>> Fim da pista detectado (sem faixas por %d frames) -> PARADA FINAL!" % lost_lane, flush=True)
+                    break
             else:
                 speed_mps = map_throttle_to_speed(throttle, brake, limo_cfg)
                 steer_cmd = steer
@@ -515,12 +605,12 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
                 cv2.imwrite(out_jpg, ctrl.render_debug(info))
 
             if now - last_log >= 1.0:
-                fps = frames / max(1e-3, now - t_start)
+                fps = frames / max(1e-3, elapsed)
                 last_log = now
                 print(
-                    "[runner] t=%5.1fs fps=%4.1f state=%-12s valid=%s e_lat=%+.2f st=%+.2f -> v=%.2fm/s w=%+.2f ang=%+.3f dets=%2d cones=%d"
+                    "[runner] t=%5.1fs fps=%4.1f state=%-12s valid=%s e_lat=%+.2f st=%+.2f -> v=%.2fm/s w=%+.2f ang=%+.3f dets=%2d cones=%d blue=%dc"
                     % (
-                        now - t_start,
+                        elapsed,
                         fps,
                         info.get("cone_state", "RIGHT"),
                         "OK" if info.get("valid") else "NO",
@@ -531,6 +621,7 @@ def run_loop(cfg_data, drive_enabled, duration_s, max_speed_override, avoid_cone
                         st_rad,
                         int(info.get("n_dets", 0)),
                         len(info.get("all_cones", [])),
+                        fin_cols,
                     ),
                     flush=True,
                 )
@@ -553,6 +644,7 @@ def main():
     ap.add_argument("--duration", type=float, default=0.0, help="Duracao maxima em segundos (0 = ate Ctrl+C)")
     ap.add_argument("--max-speed", type=float, default=None, help="Sobrescreve velocidade maxima (m/s)")
     ap.add_argument("--no-cones", action="store_true", help="Desativa desvio de cones")
+    ap.add_argument("--no-finish-stop", action="store_true", help="Desativa parada na faixa azul de chegada")
     ap.add_argument("--debug-dir", default="", help="Diretorio para salvar frames de debug periodicos")
     ap.add_argument("--save-every", type=int, default=20, help="Salvar 1 frame de debug a cada N frames")
     args = ap.parse_args()
@@ -573,6 +665,7 @@ def main():
             avoid_cones_override=avoid_override,
             debug_dir=args.debug_dir,
             save_every=args.save_every,
+            no_finish_stop=bool(args.no_finish_stop),
         )
 
 
