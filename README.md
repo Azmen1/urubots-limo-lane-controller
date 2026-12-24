@@ -17,7 +17,6 @@ Controlador puramente baseado em visão computacional (OpenCV + NumPy, sem telem
   - Suporte automático a **Ackermann (`motion_mode = 1`, LEDs verdes)** e **4WD Diferencial (`motion_mode = 0`, LEDs amarelos)**.
   - Segurança: watchdog `0,5 s`, parada imediata `(0, 0)` em `Ctrl+C`, perda de câmera ou perda de faixa.
 - `limo_lane_config.json` — Parâmetros calibrados na arena real com a câmera Dabai DC1 (`horizon_y = 24`, `W(y) = 1.298 * (y - 6.4)`, limiares HSV reais de branco/laranja, ganhos suaves para 4WD).
-- `backup_pre_fps_opt/` — Backup das versões anteriores à otimização de FPS.
 - `sim/` — Scripts de execução e benchmark no DonkeySim (`run_race_cones_sim.py`, `run_outer_loop_sim.py`, `benchmark_outer_3x10.py`, `benchmark_3x10.py`).
 - `benchmarks/` — Resultados JSON validados no simulador.
 
@@ -66,3 +65,7 @@ PYTHONPATH=. python3 sim/run_race_cones_sim.py --scene race --laps 10
 # Pista continua externa sem cones
 PYTHONPATH=. python3 sim/run_outer_loop_sim.py --scene urban_no_conos --laps 10
 ```
+
+## Licença
+
+Distribuído sob a licença **MIT** — veja [LICENSE](LICENSE).

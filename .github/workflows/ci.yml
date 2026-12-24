@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile-check Python scripts
+        run: python -m py_compile right_lane_controller.py limo_right_lane_runner.py sim/*.py
+      - name: Validate JSON configs and benchmarks
+        run: |
+          python -c "import glob, json; [json.load(open(p, encoding='utf-8')) for p in ['limo_lane_config.json', *glob.glob('benchmarks/*.json')]]"
