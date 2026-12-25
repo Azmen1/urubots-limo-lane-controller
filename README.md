@@ -1,5 +1,10 @@
 # Urubots LIMO — Vision-Only Right-Lane Controller & Cone Avoidance
 
+[![CI](https://github.com/Azmen1/urubots-limo-lane-controller/actions/workflows/ci.yml/badge.svg)](https://github.com/Azmen1/urubots-limo-lane-controller/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Azmen1/urubots-limo-lane-controller)](https://github.com/Azmen1/urubots-limo-lane-controller/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-3776AB?logo=python&logoColor=white)
+
 Pure computer-vision controller (OpenCV + NumPy, with no simulator telemetry used for control) to keep an autonomous vehicle (**DonkeySim** and **AgileX LIMO / Jetson Nano**) centered in the **right lane** and **bypass cones** via the left lane, smoothly returning to the right lane right after overtaking.
 
 ---
@@ -31,6 +36,9 @@ Pure computer-vision controller (OpenCV + NumPy, with no simulator telemetry use
 - `limo_lane_config.json` — Arena-calibrated parameters for the Dabai DC1 camera (`horizon_y = 24`, `W(y) = 1.298 * (y - 6.4)`, real white/orange HSV thresholds, smooth 4WD gains).
 - `sim/` — DonkeySim runner and benchmark scripts (`run_race_cones_sim.py`, `run_outer_loop_sim.py`, `benchmark_outer_3x10.py`, `benchmark_3x10.py`).
 - `benchmarks/` — Validated JSON benchmark results from the simulator.
+- `tests/test_controller.py` — Deterministic synthetic-frame unit tests covering lane centering, steering polarity, the full cone-overtake FSM (`RIGHT → SHIFT_LEFT → PASS_CONE → RETURN_RIGHT → RIGHT`), left-lane cone rejection, and JSON config/benchmark validation.
+
+> **Dependency note:** `requirements.txt` pins `numpy>=1.17.4,<2.0` to stay compatible with the **AgileX LIMO / Jetson Nano** host environment (Python 3.8 + OpenCV 4.2), where NumPy 2.x wheels are incompatible with older OpenCV binaries.
 
 ---
 
@@ -76,6 +84,12 @@ PYTHONPATH=. python3 sim/run_race_cones_sim.py --scene race --laps 10
 
 # Continuous outer loop without cones
 PYTHONPATH=. python3 sim/run_outer_loop_sim.py --scene urban_no_conos --laps 10
+```
+
+## Running Unit Tests
+
+```bash
+python3 -m unittest discover -s tests -v
 ```
 
 ## License
