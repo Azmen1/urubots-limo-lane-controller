@@ -4,6 +4,18 @@ Controlador puramente baseado em visão computacional (OpenCV + NumPy, sem telem
 
 ---
 
+## Demonstração no Simulador (DonkeySim)
+
+<p align="center">
+  <img src="docs/media/limo_cone_overtake.gif" alt="Ultrapassagem de cone em tempo real no DonkeySim" width="480" />
+</p>
+
+| Faixa direita (`RIGHT`) | Desvio pela esquerda (`SHIFT_LEFT`) | Retorno à faixa (`RETURN_RIGHT`) |
+| :---: | :---: | :---: |
+| ![Faixa direita](docs/media/limo_right_lane.png) | ![Desvio de cone](docs/media/limo_cone_avoidance.png) | ![Retorno à faixa direita](docs/media/limo_return_lane.png) |
+
+---
+
 ## Estrutura do Repositório
 
 - `right_lane_controller.py` — Controlador principal 100% visão (`RightLaneController`, `RightLaneConfig`):
